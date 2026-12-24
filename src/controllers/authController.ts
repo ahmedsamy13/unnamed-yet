@@ -2,14 +2,13 @@ import { promisify } from 'node:util';
 import jwt from 'jsonwebtoken';
 import validator from 'validator';
 import type { NextFunction, Request, Response } from 'express';
-import type { Role } from '@prisma/client';
 import prisma from '../config/prisma.js';
 import catchAsync from '../utils/catchAsync.js';
 import AppError from '../utils/AppError.js';
 import sendEmail from '../utils/email.js';
 import { config } from '../config/env.js';
 import {
-  USER_PUBLIC_SELECT,
+  USER_PUBLIC_FIELDS,
   sendToken,
   hashPassword,
   correctPassword,
@@ -22,6 +21,7 @@ import type {
   JwtPayload,
   LoginBody,
   ResetPasswordBody,
+  Role,
   SignupBody,
   UpdatePasswordBody,
 } from '../types/index.js';
@@ -67,13 +67,12 @@ export const signup = catchAsync<Record<string, string>, unknown, SignupBody>(
     const pwError = validatePasswordPair(password, confirmPassword);
     if (pwError) return next(new AppError(pwError, 400));
 
-    const newUser = await prisma.user.create({
-      data: {
-        name: name.trim(),
-        email: email.toLowerCase(),
-        passwordHash: await hashPassword(password),
-      },
-      select: USER_PUBLIC_SELECT,
+    const newUser = await prisma.orm.public.User.select(
+      ...USER_PUBLIC_FIELDS,
+    ).create({
+      name: name.trim(),
+      email: email.toLowerCase(),
+      passwordHash: await hashPassword(password),
     });
     return sendToken(newUser, 201, res);
   },
@@ -92,9 +91,9 @@ export const login = catchAsync<Record<string, string>, unknown, LoginBody>(
     if (!email || !password)
       return next(new AppError('Please provide email and password', 400));
 
-    const user = await prisma.user.findUnique({
-      where: { email: email.toLowerCase() },
-    });
+    const user = await prisma.orm.public.User.where({
+      email: email.toLowerCase(),
+    }).first();
     if (
       !user ||
       !user.active ||
@@ -127,20 +126,20 @@ export const protect = catchAsync(async (req, res, next) => {
 
   const decoded = await verifyToken(token, config.jwtSecret as string);
 
-  const freshUser = await prisma.user.findUnique({
-    where: { id: decoded.id },
-    select: USER_PUBLIC_SELECT,
-  });
+  const freshUser = await prisma.orm.public.User.select(...USER_PUBLIC_FIELDS)
+    .whereUnique({ id: decoded.id })
+    .first();
   if (!freshUser || !freshUser.active)
     return next(
       new AppError('The user belonging to this token no longer exists.', 401),
     );
 
-  // passwordChangedAt is not in USER_PUBLIC_SELECT, so re-check it separately.
-  const passwordChangedRecord = await prisma.user.findUnique({
-    where: { id: decoded.id },
-    select: { passwordChangedAt: true },
-  });
+  // passwordChangedAt is not in USER_PUBLIC_FIELDS, so re-check it separately.
+  const passwordChangedRecord = await prisma.orm.public.User.select(
+    'passwordChangedAt',
+  )
+    .whereUnique({ id: decoded.id })
+    .first();
   if (
     changedPasswordAfter(
       { passwordChangedAt: passwordChangedRecord?.passwordChangedAt ?? null },
@@ -157,7 +156,7 @@ export const protect = catchAsync(async (req, res, next) => {
 
 /**
  * restrictTo — authorization guard factory: "does this user's role allow it?"
- * Usage in routes:  restrictTo('admin', 'lead_guide')
+ * Usage in routes:  restrictTo('admin', 'lead-guide')
  * Must run AFTER protect (it trusts req.user.role). Rejects with 403.
  */
 export const restrictTo =
@@ -181,16 +180,16 @@ export const forgotPassword = catchAsync<
   unknown,
   ForgotPasswordBody
 >(async (req, res, next) => {
-  const user = await prisma.user.findUnique({
-    where: { email: (req.body.email || '').toLowerCase() },
-  });
+  const user = await prisma.orm.public.User.where({
+    email: (req.body.email || '').toLowerCase(),
+  }).first();
   if (!user)
     return next(new AppError('There is no user with that email address.', 404));
 
   const { resetToken, hashed, expires } = createPasswordResetToken();
-  await prisma.user.update({
-    where: { id: user.id },
-    data: { passwordResetToken: hashed, passwordResetExpires: expires },
+  await prisma.orm.public.User.where({ id: user.id }).updateFirst({
+    passwordResetToken: hashed,
+    passwordResetExpires: expires,
   });
 
   const resetUrl = `${req.protocol}://${req.get('host')}/api/v1/users/resetPassword/${resetToken}`;
@@ -207,9 +206,9 @@ export const forgotPassword = catchAsync<
       .json({ status: 'success', message: 'Token sent to your email' });
   } catch (err) {
     console.error('EMAIL ERROR:', err);
-    await prisma.user.update({
-      where: { id: user.id },
-      data: { passwordResetToken: null, passwordResetExpires: null },
+    await prisma.orm.public.User.where({ id: user.id }).updateFirst({
+      passwordResetToken: null,
+      passwordResetExpires: null,
     });
     return next(
       new AppError(
@@ -238,24 +237,23 @@ export const resetPassword = catchAsync<
   );
   if (pwError) return next(new AppError(pwError, 400));
 
-  const user = await prisma.user.findFirst({
-    where: {
-      passwordResetToken: hashToken(req.params.token),
-      passwordResetExpires: { gt: new Date() },
-    },
-  });
+  const user = await prisma.orm.public.User.where({
+    passwordResetToken: hashToken(req.params.token),
+  })
+    .where((u) => u.passwordResetExpires.gt(new Date()))
+    .first();
   if (!user) return next(new AppError('Token is invalid or has expired', 400));
 
-  const updated = await prisma.user.update({
-    where: { id: user.id },
-    data: {
+  const updated = await prisma.orm.public.User.select(...USER_PUBLIC_FIELDS)
+    .where({ id: user.id })
+    .updateFirst({
       passwordHash: await hashPassword(req.body.password as string),
       passwordResetToken: null,
       passwordResetExpires: null,
       passwordChangedAt: new Date(),
-    },
-    select: USER_PUBLIC_SELECT,
-  });
+    });
+  if (!updated)
+    return next(new AppError('Token is invalid or has expired', 400));
   return sendToken(updated, 200, res);
 });
 
@@ -271,9 +269,9 @@ export const updatePassword = catchAsync<
   UpdatePasswordBody
 >(async (req, res, next) => {
   // req.user is set by `protect`, which runs before this handler.
-  const user = await prisma.user.findUnique({
-    where: { id: req.user!.id },
-  });
+  const user = await prisma.orm.public.User.where({
+    id: req.user!.id,
+  }).first();
   if (!user)
     return next(
       new AppError('The user belonging to this token no longer exists.', 401),
@@ -288,13 +286,15 @@ export const updatePassword = catchAsync<
   );
   if (pwError) return next(new AppError(pwError, 400));
 
-  const updated = await prisma.user.update({
-    where: { id: user.id },
-    data: {
+  const updated = await prisma.orm.public.User.select(...USER_PUBLIC_FIELDS)
+    .where({ id: user.id })
+    .updateFirst({
       passwordHash: await hashPassword(req.body.password as string),
       passwordChangedAt: new Date(),
-    },
-    select: USER_PUBLIC_SELECT,
-  });
+    });
+  if (!updated)
+    return next(
+      new AppError('The user belonging to this token no longer exists.', 401),
+    );
   return sendToken(updated, 200, res);
 });

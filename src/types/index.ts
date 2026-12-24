@@ -1,12 +1,22 @@
-import type { Role, User } from '@prisma/client';
+import type { Scalars } from '@prisma/orm-postgres/components/runtime';
+import type { Models } from '../prisma/contract.d.js';
 
 /**
- * The user shape sent to clients — exactly the fields in USER_PUBLIC_SELECT
- * (authUtils). Derived from the Prisma `User` model so it stays correct when
+ * Full user row as stored/returned by Prisma 8 (`Scalars` = the model without
+ * relations; this schema has none). Replaces the old `@prisma/client` `User`.
+ */
+export type UserRow = Scalars<Models.public_User>;
+
+/** Role enum values ('lead-guide' is the DB value of the `lead_guide` member). */
+export type Role = UserRow['role'];
+
+/**
+ * The user shape sent to clients — exactly the fields in USER_PUBLIC_FIELDS
+ * (authUtils). Derived from the Prisma 8 contract row so it stays correct when
  * the schema changes: everything public except the secret/internal columns.
  */
 export type PublicUser = Omit<
-  User,
+  UserRow,
   | 'passwordHash'
   | 'passwordResetToken'
   | 'passwordResetExpires'

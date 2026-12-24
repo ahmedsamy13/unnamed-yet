@@ -1,9 +1,11 @@
 // Prisma schema — PostgreSQL (replaces the Mongoose userModel in Natours).
 // This template contains ONLY the User model (auth + authorization).
 // Add your own models here for a new project.
-// NOTE: Pinned to Prisma 6.x on purpose. Prisma 7 moved the datasource URL
-// out of the schema and requires a driver adapter; 6.x keeps the simple
-//              url = env("DATABASE_URL")  setup used here.
+// NOTE: Prisma 8 reads this schema via prisma7Schema() in prisma.config.ts
+// (see also `npm run db:contract`, which emits src/prisma/contract.{json,d.ts}
+// from it). Prisma 8 ignores the generator/datasource blocks below — they are
+// kept for reference only; the connection URL lives in prisma.config.ts and
+// src/config/prisma.ts.
 
 generator client {
   provider = "prisma-client-js"

@@ -1,8 +1,5 @@
-import { Prisma } from '@prisma/client';
 import type { ErrorRequestHandler, Response } from 'express';
 import AppError from '../utils/AppError.js';
-
-// Prisma error codes: https://www.prisma.io/docs/orm/reference/error-reference
 
 /** An Error plus the optional HTTP fields Express/parsers may have attached. */
 interface HttpError extends Error {
@@ -17,16 +14,59 @@ const asHttpError = (err: unknown): HttpError =>
   err instanceof Error ? (err as HttpError) : new Error(String(err));
 
 /**
- * handlePrismaUnique — translates Prisma P2002 (unique constraint failed,
- * e.g. signing up with an email that already exists) into a friendly 400.
+ * errorChain — the error plus everything reachable via `.cause`.
+ * Prisma 8 wraps driver (`pg`) errors in structured errors, so the SQLSTATE
+ * code of the real failure (e.g. '23505') lives on a `cause`, not the top error.
  */
-const handlePrismaUnique = (
-  err: Prisma.PrismaClientKnownRequestError,
-): AppError => {
-  const target = err.meta?.target;
-  let field = '';
-  if (Array.isArray(target)) field = target.join(', ');
-  else if (target != null) field = String(target);
+const errorChain = (err: unknown): HttpError[] => {
+  const chain: HttpError[] = [];
+  let current: unknown = err;
+  let depth = 0;
+  while (depth < 6 && current != null) {
+    const asError = asHttpError(current);
+    chain.push(asError);
+    current = (asError as { cause?: unknown }).cause;
+    depth += 1;
+  }
+  return chain;
+};
+
+/** Loose view of an error in the chain: optional `code`/`constraint` fields. */
+interface CodedError extends HttpError {
+  code?: unknown;
+  constraint?: unknown;
+}
+
+/** First SQLSTATE-style code ('23505', '22P02', …) anywhere in the chain. */
+const findPgCode = (err: unknown): string | undefined =>
+  (errorChain(err) as CodedError[]).find(
+    (entry) =>
+      typeof entry.code === 'string' && /^[0-9A-Z]{5}$/.test(entry.code),
+  )?.code as string | undefined;
+
+/** First structured Prisma 8 code ('ORM.…', 'RUNTIME.…') in the chain. */
+const findStructuredCode = (err: unknown): string | undefined =>
+  (errorChain(err) as CodedError[]).find(
+    (entry) => typeof entry.code === 'string' && entry.code.includes('.'),
+  )?.code as string | undefined;
+
+/**
+ * handlePgUnique — translates PostgreSQL 23505 (unique_violation, e.g.
+ * signing up with an email that already exists) into a friendly 400.
+ * The offending constraint arrives as `users_email_key`; derive the field
+ * (`email`) from it for the message.
+ */
+const handlePgUnique = (err: unknown): AppError => {
+  const constraintEntry = (errorChain(err) as CodedError[]).find(
+    (entry) => typeof entry.constraint === 'string',
+  );
+  const field =
+    typeof constraintEntry?.constraint === 'string'
+      ? constraintEntry.constraint
+          .replace(/^users_/, '')
+          .replace(/_key$/, '')
+          .replace(/_pkey$/, '')
+      : '';
   return new AppError(
     field
       ? `Duplicate value for ${field}. Please use another value.`
@@ -36,38 +76,38 @@ const handlePrismaUnique = (
 };
 
 /**
- * handlePrismaNotFound — translates Prisma P2025 (record not found, e.g.
- * updating/deleting a non-existent id) into a 404.
- */
-const handlePrismaNotFound = (): AppError =>
-  new AppError('No record found with that ID', 404);
-
-/**
- * handlePrismaForeignKey — translates Prisma P2003 (foreign-key constraint
- * failed: a referenced record does not exist) into a 400.
- */
-const handlePrismaForeignKey = (): AppError =>
-  new AppError('Invalid reference: the related record does not exist', 400);
-
-/**
  * handleError — converts known/expected error shapes into operational
  * AppErrors with the right status code. Unknown errors pass through unchanged
  * (in production they become a generic 500 — see sendErrorProd).
+ *
+ * Prisma 8 differences vs the Prisma 6 version of this file: there are no
+ * P2002/P2025/P2003 client errors anymore — unique/other constraint failures
+ * surface from PostgreSQL with SQLSTATE codes (23505/23503/…) wrapped in
+ * structured errors, and a missing row on update/delete now returns `null`
+ * from updateFirst/deleteFirst instead of throwing (controllers map that
+ * null to a 404 themselves).
  */
 const handleError = (err: unknown): HttpError => {
   const error = asHttpError(err);
-  if (err instanceof Prisma.PrismaClientKnownRequestError) {
-    if (err.code === 'P2002') return handlePrismaUnique(err);
-    if (err.code === 'P2025') return handlePrismaNotFound();
-    if (err.code === 'P2003') return handlePrismaForeignKey();
-  }
-  if (err instanceof Prisma.PrismaClientValidationError) {
-    // e.g. wrong type / missing required field / invalid enum value
+  const pgCode = findPgCode(err);
+  if (pgCode === '23505') return handlePgUnique(err);
+  if (pgCode === '23503')
+    return new AppError(
+      'Invalid reference: the related record does not exist',
+      400,
+    );
+  // 23502 not-null, 22P02 invalid text (bad enum…), 22001 value too long,
+  // 23514 check violation — all mean "the client sent invalid data".
+  if (['23502', '22P02', '22001', '23514'].includes(pgCode as string))
     return new AppError(
       'Invalid input data. Please check the fields you sent.',
       400,
     );
-  }
+  if (findStructuredCode(err) === 'ORM.ARGUMENT_INVALID')
+    return new AppError(
+      'Invalid input data. Please check the fields you sent.',
+      400,
+    );
   if (
     error.type === 'entity.parse.failed' ||
     (err instanceof SyntaxError && 'body' in err)

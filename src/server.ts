@@ -16,14 +16,16 @@ try {
 let server: Server | undefined;
 
 /**
- * start — connects to PostgreSQL via Prisma, then starts listening.
- * In production a failed DB connection is fatal (the app cannot serve real
- * requests). In development we only warn, so validation work/tests can still
- * run while the local database is down.
+ * start — probes PostgreSQL with a first-row read, then starts listening.
+ * Prisma 8 has no `$connect()` (the pg pool connects lazily on first query),
+ * so this probe keeps the old fail-fast behaviour: in production a failed
+ * DB connection is fatal (the app cannot serve real requests); in
+ * development we only warn, so validation work/tests can still run while
+ * the local database is down.
  */
 async function start(): Promise<void> {
   try {
-    await prisma.$connect();
+    await prisma.orm.public.User.first();
     console.log('DB connection successful (PostgreSQL via Prisma)');
   } catch (err) {
     console.error(
@@ -47,15 +49,23 @@ start().catch((err: unknown) => {
 });
 
 // A rejected promise nobody caught (a bug outside catchAsync): log, close
-// the HTTP server so in-flight requests can finish, then exit non-zero.
+// the HTTP server so in-flight requests can finish, close the DB pool,
+// then exit non-zero.
 process.on('unhandledRejection', (err: unknown) => {
   console.error(
     err instanceof Error ? err.name : 'UnknownError',
     err instanceof Error ? err.message : err,
   );
   console.log('Unhandled rejection. Shutting down...');
-  if (server) server.close(() => process.exit(1));
-  else process.exit(1);
+  const shutdown = async (): Promise<void> => {
+    await prisma.close().catch(() => undefined);
+    process.exit(1);
+  };
+  if (server)
+    server.close(() => {
+      shutdown().catch(() => process.exit(1));
+    });
+  else shutdown().catch(() => process.exit(1));
 });
 
 // A synchronous throw outside Express's reach: state may be corrupt,

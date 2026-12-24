@@ -2,22 +2,23 @@ import crypto from 'node:crypto';
 import jwt from 'jsonwebtoken';
 import type { SignOptions } from 'jsonwebtoken';
 import bcrypt from 'bcryptjs';
-import type { Prisma, User } from '@prisma/client';
 import type { Response } from 'express';
 import { config } from '../config/env.js';
-import type { PublicUser } from '../types/index.js';
+import type { PublicUser, UserRow } from '../types/index.js';
 
-// Fields that are safe to send to clients. passwordHash / reset tokens are never selected.
-export const USER_PUBLIC_SELECT: Prisma.UserSelect = {
-  id: true,
-  name: true,
-  email: true,
-  role: true,
-  photo: true,
-  active: true,
-  createdAt: true,
-  updatedAt: true,
-};
+// Fields that are safe to send to clients — Prisma 8's `select(...)` form of
+// the old Prisma 6 `USER_PUBLIC_SELECT`. passwordHash / reset tokens are
+// never selected. Spread into queries: `.select(...USER_PUBLIC_FIELDS)`.
+export const USER_PUBLIC_FIELDS = [
+  'id',
+  'name',
+  'email',
+  'role',
+  'photo',
+  'active',
+  'createdAt',
+  'updatedAt',
+] as const;
 
 /**
  * signToken — creates a signed JWT for a user id.
@@ -37,14 +38,14 @@ export const signToken = (id: string): string =>
  * Strips passwordHash defensively even if the caller fetched the full row.
  */
 export const sendToken = (
-  user: User | PublicUser,
+  user: UserRow | PublicUser,
   statusCode: number,
   res: Response,
 ): void => {
   const token = signToken(user.id);
   // Omitted on purpose, never sent to clients. PublicUser has no passwordHash,
-  // so destructure through the full User type.
-  const { passwordHash: _passwordHash, ...safeUser } = user as User;
+  // so destructure through the full row type.
+  const { passwordHash: _passwordHash, ...safeUser } = user as UserRow;
   res
     .status(statusCode)
     .json({ status: 'success', token, data: { user: safeUser } });
@@ -59,8 +60,7 @@ export const hashPassword = (password: string): Promise<string> =>
 
 /**
  * correctPassword — compares a candidate password with a stored bcrypt hash.
- * (In Natours this was a Mongoose instance method; with Prisma records are
- * plain objects, so it is a standalone function.)
+ * (With Prisma records are plain objects, so it is a standalone function.)
  */
 export const correctPassword = (
   candidate: string,

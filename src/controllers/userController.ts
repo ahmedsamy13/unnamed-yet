@@ -1,11 +1,11 @@
 import validator from 'validator';
-import type { Prisma } from '@prisma/client';
 import prisma from '../config/prisma.js';
 import catchAsync from '../utils/catchAsync.js';
 import AppError from '../utils/AppError.js';
-import { USER_PUBLIC_SELECT, hashPassword } from '../utils/authUtils.js';
+import { USER_PUBLIC_FIELDS, hashPassword } from '../utils/authUtils.js';
 import type {
   CreateUserBody,
+  Role,
   UpdateMeBody,
   UpdateUserBody,
 } from '../types/index.js';
@@ -39,18 +39,18 @@ export const updateMe = catchAsync<
         400,
       ),
     );
-  const data: Prisma.UserUpdateInput = {};
+  const data: { name?: string; photo?: string | null } = {};
   if (req.body.name) data.name = req.body.name.trim();
   if (req.body.photo !== undefined) data.photo = req.body.photo;
   if (Object.keys(data).length === 0)
     return next(new AppError('Nothing to update', 400));
 
-  const user = await prisma.user.update({
-    // req.user is set by `protect`, which runs before this handler.
-    where: { id: req.user!.id },
-    data,
-    select: USER_PUBLIC_SELECT,
-  });
+  // req.user is set by `protect`, which runs before this handler.
+  // updateFirst returns null when no row matched (Prisma 8 has no P2025 throw).
+  const user = await prisma.orm.public.User.select(...USER_PUBLIC_FIELDS)
+    .where({ id: req.user!.id })
+    .updateFirst(data);
+  if (!user) return next(new AppError('No record found with that ID', 404));
   return res.status(200).json({ status: 'success', data: { user } });
 });
 
@@ -60,11 +60,11 @@ export const updateMe = catchAsync<
  * real projects will reference this user. login/protect reject inactive
  * users, so the account is effectively closed while data is preserved.
  */
-export const deleteMe = catchAsync(async (req, res) => {
-  await prisma.user.update({
-    where: { id: req.user!.id },
-    data: { active: false },
-  });
+export const deleteMe = catchAsync(async (req, res, next) => {
+  const deleted = await prisma.orm.public.User.where({
+    id: req.user!.id,
+  }).updateFirst({ active: false });
+  if (!deleted) return next(new AppError('No record found with that ID', 404));
   return res.status(204).json({ status: 'success', data: null });
 });
 
@@ -75,7 +75,9 @@ export const deleteMe = catchAsync(async (req, res) => {
  * Lists every user with public fields only (never passwordHash).
  */
 export const getAllUsers = catchAsync(async (req, res) => {
-  const users = await prisma.user.findMany({ select: USER_PUBLIC_SELECT });
+  const users = await prisma.orm.public.User.select(
+    ...USER_PUBLIC_FIELDS,
+  ).all();
   return res
     .status(200)
     .json({ status: 'success', results: users.length, data: { users } });
@@ -99,14 +101,13 @@ export const createUser = catchAsync<
   if (password.length < 8)
     return next(new AppError('Password must be at least 8 characters', 400));
 
-  const user = await prisma.user.create({
-    data: {
-      name: name.trim(),
-      email: email.toLowerCase(),
-      passwordHash: await hashPassword(password),
-      ...(role && { role }),
-    },
-    select: USER_PUBLIC_SELECT,
+  const user = await prisma.orm.public.User.select(
+    ...USER_PUBLIC_FIELDS,
+  ).create({
+    name: name.trim(),
+    email: email.toLowerCase(),
+    passwordHash: await hashPassword(password),
+    ...(role && { role }),
   });
   return res.status(201).json({ status: 'success', data: { user } });
 });
@@ -116,10 +117,9 @@ export const createUser = catchAsync<
  * Returns one user by id, or a 404 AppError if there is none.
  */
 export const getUser = catchAsync<{ id: string }>(async (req, res, next) => {
-  const user = await prisma.user.findUnique({
-    where: { id: req.params.id },
-    select: USER_PUBLIC_SELECT,
-  });
+  const user = await prisma.orm.public.User.select(...USER_PUBLIC_FIELDS)
+    .whereUnique({ id: req.params.id })
+    .first();
   if (!user) return next(new AppError('No user found with that ID', 404));
   return res.status(200).json({ status: 'success', data: { user } });
 });
@@ -136,25 +136,42 @@ export const updateUser = catchAsync<{ id: string }, unknown, UpdateUserBody>(
       password: _password,
       passwordHash: _passwordHash,
       confirmPassword: _confirmPassword,
-      ...data
+      name,
+      email,
+      role,
+      photo,
     } = req.body;
-    if (data.email) data.email = data.email.toLowerCase();
+    // Build the update explicitly: Prisma 8 rejects `undefined` values, and
+    // only these four fields are admin-writable (the Prisma 6 version passed
+    // the rest of the body through unchecked).
+    const data: {
+      name?: string;
+      email?: string;
+      role?: Role;
+      photo?: string | null;
+    } = {};
+    if (name !== undefined) data.name = name;
+    if (email !== undefined) data.email = email.toLowerCase();
+    if (role !== undefined) data.role = role;
+    if (photo !== undefined) data.photo = photo;
 
-    const user = await prisma.user.update({
-      where: { id: req.params.id },
-      data,
-      select: USER_PUBLIC_SELECT,
-    });
+    const user = await prisma.orm.public.User.select(...USER_PUBLIC_FIELDS)
+      .where({ id: req.params.id })
+      .updateFirst(data);
+    if (!user) return next(new AppError('No record found with that ID', 404));
     return res.status(200).json({ status: 'success', data: { user } });
   },
 );
 
 /**
  * deleteUser — DELETE /users/:id  (admin)
- * Hard-deletes the row. (Prisma throws P2025 for a missing id, which
- * errorController turns into a 404.)
+ * Hard-deletes the row. (deleteFirst returns null for a missing id, which
+ * we turn into the same 404 the old P2025 mapping produced.)
  */
-export const deleteUser = catchAsync<{ id: string }>(async (req, res) => {
-  await prisma.user.delete({ where: { id: req.params.id } });
+export const deleteUser = catchAsync<{ id: string }>(async (req, res, next) => {
+  const deleted = await prisma.orm.public.User.where({
+    id: req.params.id,
+  }).deleteFirst();
+  if (!deleted) return next(new AppError('No record found with that ID', 404));
   return res.status(204).json({ status: 'success', data: null });
 });
