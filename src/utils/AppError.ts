@@ -5,12 +5,15 @@
  * (bad input, wrong password — safe to show to the client) apart from *bugs*
  * (safe to hide behind a generic 500). Every AppError is marked
  * `isOperational = true`, so errorController may safely send its message.
- *
- * @param {string} message    Human-readable message, safe to show the client.
- * @param {number} statusCode HTTP status, e.g. 400, 401, 403, 404, 500.
  */
 class AppError extends Error {
-  constructor(message, statusCode) {
+  statusCode: number;
+
+  status: 'fail' | 'error';
+
+  isOperational: boolean;
+
+  constructor(message: string, statusCode: number) {
     super(message);
     this.statusCode = statusCode;
     // "fail" for 4xx (client's fault), "error" for 5xx (server's fault)

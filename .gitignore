@@ -6,3 +6,5 @@ config.env
 logs/
 *.log
 dist/
+# Local-only conversion notes — never commit/push this file
+TYPESCRIPT-CONVERSION-GUIDE.md

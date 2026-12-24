@@ -1,9 +1,10 @@
 import express from 'express';
+import type { Router } from 'express';
 import * as authController from '../controllers/authController.js';
 import * as userController from '../controllers/userController.js';
 
-// Router for everything under /api/v1/users (mounted in app.js).
-const router = express.Router();
+// Router for everything under /api/v1/users (mounted in app.ts).
+const router: Router = express.Router();
 
 // --- Public auth routes (no token needed) ---
 router.post('/signup', authController.signup);

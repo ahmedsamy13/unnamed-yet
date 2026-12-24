@@ -1,6 +1,8 @@
 import { promisify } from 'node:util';
 import jwt from 'jsonwebtoken';
 import validator from 'validator';
+import type { NextFunction, Request, Response } from 'express';
+import type { Role } from '@prisma/client';
 import prisma from '../config/prisma.js';
 import catchAsync from '../utils/catchAsync.js';
 import AppError from '../utils/AppError.js';
@@ -15,14 +17,33 @@ import {
   createPasswordResetToken,
   hashToken,
 } from '../utils/authUtils.js';
+import type {
+  ForgotPasswordBody,
+  JwtPayload,
+  LoginBody,
+  ResetPasswordBody,
+  SignupBody,
+  UpdatePasswordBody,
+} from '../types/index.js';
+
+// jwt.verify is callback-based; promisify turns it into an awaitable call
+// typed to return our payload (id + iat). It rejects on invalid/expired
+// tokens → errorController maps those to 401.
+const verifyToken = promisify(jwt.verify) as unknown as (
+  token: string,
+  secret: string,
+) => Promise<JwtPayload>;
 
 /**
  * validatePasswordPair — shared check for signup / reset / update password:
  * password must be >= 8 chars and match its confirmation.
  *
- * @returns {string|null} an error message, or null when valid.
+ * @returns an error message, or null when valid.
  */
-const validatePasswordPair = (password, confirmPassword) => {
+const validatePasswordPair = (
+  password: string | undefined,
+  confirmPassword: string | undefined,
+): string | null => {
   if (!password || password.length < 8)
     return 'Password must be at least 8 characters';
   if (password !== confirmPassword) return 'Passwords are not the same!';
@@ -36,25 +57,27 @@ const validatePasswordPair = (password, confirmPassword) => {
  * plain, and confirmPassword is only compared, never saved.
  * Responds 201 with a fresh JWT.
  */
-export const signup = catchAsync(async (req, res, next) => {
-  const { name, email, password, confirmPassword } = req.body;
-  if (!name || !email || !password)
-    return next(new AppError('Please provide name, email and password', 400));
-  if (!validator.isEmail(email))
-    return next(new AppError('Please provide a valid email', 400));
-  const pwError = validatePasswordPair(password, confirmPassword);
-  if (pwError) return next(new AppError(pwError, 400));
+export const signup = catchAsync<Record<string, string>, unknown, SignupBody>(
+  async (req, res, next) => {
+    const { name, email, password, confirmPassword } = req.body;
+    if (!name || !email || !password)
+      return next(new AppError('Please provide name, email and password', 400));
+    if (!validator.isEmail(email))
+      return next(new AppError('Please provide a valid email', 400));
+    const pwError = validatePasswordPair(password, confirmPassword);
+    if (pwError) return next(new AppError(pwError, 400));
 
-  const newUser = await prisma.user.create({
-    data: {
-      name: name.trim(),
-      email: email.toLowerCase(),
-      passwordHash: await hashPassword(password),
-    },
-    select: USER_PUBLIC_SELECT,
-  });
-  return sendToken(newUser, 201, res);
-});
+    const newUser = await prisma.user.create({
+      data: {
+        name: name.trim(),
+        email: email.toLowerCase(),
+        passwordHash: await hashPassword(password),
+      },
+      select: USER_PUBLIC_SELECT,
+    });
+    return sendToken(newUser, 201, res);
+  },
+);
 
 /**
  * login — POST /users/login
@@ -63,23 +86,25 @@ export const signup = catchAsync(async (req, res, next) => {
  * endpoint cannot be used to probe which emails exist.
  * Responds 200 with a JWT.
  */
-export const login = catchAsync(async (req, res, next) => {
-  const { email, password } = req.body;
-  if (!email || !password)
-    return next(new AppError('Please provide email and password', 400));
+export const login = catchAsync<Record<string, string>, unknown, LoginBody>(
+  async (req, res, next) => {
+    const { email, password } = req.body;
+    if (!email || !password)
+      return next(new AppError('Please provide email and password', 400));
 
-  const user = await prisma.user.findUnique({
-    where: { email: email.toLowerCase() },
-  });
-  if (
-    !user ||
-    !user.active ||
-    !(await correctPassword(password, user.passwordHash))
-  )
-    return next(new AppError('Incorrect email or password', 401));
+    const user = await prisma.user.findUnique({
+      where: { email: email.toLowerCase() },
+    });
+    if (
+      !user ||
+      !user.active ||
+      !(await correctPassword(password, user.passwordHash))
+    )
+      return next(new AppError('Incorrect email or password', 401));
 
-  return sendToken(user, 200, res);
-});
+    return sendToken(user, 200, res);
+  },
+);
 
 /**
  * protect — route guard middleware: "is there a valid logged-in user?"
@@ -89,7 +114,7 @@ export const login = catchAsync(async (req, res, next) => {
  * On success attaches the user to `req.user` and calls next().
  */
 export const protect = catchAsync(async (req, res, next) => {
-  let token;
+  let token: string | undefined;
   if (
     req.headers.authorization &&
     req.headers.authorization.startsWith('Bearer')
@@ -100,9 +125,7 @@ export const protect = catchAsync(async (req, res, next) => {
       new AppError('You are not logged in. Please log in to get access.', 401),
     );
 
-  // jwt.verify is callback-based; promisify turns it into an awaitable call.
-  // It throws on invalid/expired tokens → errorController maps those to 401.
-  const decoded = await promisify(jwt.verify)(token, config.jwtSecret);
+  const decoded = await verifyToken(token, config.jwtSecret as string);
 
   const freshUser = await prisma.user.findUnique({
     where: { id: decoded.id },
@@ -114,11 +137,16 @@ export const protect = catchAsync(async (req, res, next) => {
     );
 
   // passwordChangedAt is not in USER_PUBLIC_SELECT, so re-check it separately.
-  const { passwordChangedAt } = await prisma.user.findUnique({
+  const passwordChangedRecord = await prisma.user.findUnique({
     where: { id: decoded.id },
     select: { passwordChangedAt: true },
   });
-  if (changedPasswordAfter({ passwordChangedAt }, decoded.iat))
+  if (
+    changedPasswordAfter(
+      { passwordChangedAt: passwordChangedRecord?.passwordChangedAt ?? null },
+      decoded.iat,
+    )
+  )
     return next(
       new AppError('User recently changed password. Please log in again.', 401),
     );
@@ -131,14 +159,11 @@ export const protect = catchAsync(async (req, res, next) => {
  * restrictTo — authorization guard factory: "does this user's role allow it?"
  * Usage in routes:  restrictTo('admin', 'lead_guide')
  * Must run AFTER protect (it trusts req.user.role). Rejects with 403.
- *
- * @param {...string} roles  Roles allowed to pass, e.g. ('admin').
- * @returns {Function} Express middleware.
  */
 export const restrictTo =
-  (...roles) =>
-  (req, res, next) => {
-    if (!roles.includes(req.user.role))
+  (...roles: Role[]) =>
+  (req: Request, res: Response, next: NextFunction): void => {
+    if (!req.user || !roles.includes(req.user.role))
       return next(
         new AppError('You do not have permission to perform this action.', 403),
       );
@@ -151,7 +176,11 @@ export const restrictTo =
  * emails the plain token (inside a reset URL) to the user. If sending fails,
  * the stored token is cleared so no half-valid reset link remains usable.
  */
-export const forgotPassword = catchAsync(async (req, res, next) => {
+export const forgotPassword = catchAsync<
+  Record<string, string>,
+  unknown,
+  ForgotPasswordBody
+>(async (req, res, next) => {
   const user = await prisma.user.findUnique({
     where: { email: (req.body.email || '').toLowerCase() },
   });
@@ -198,7 +227,11 @@ export const forgotPassword = catchAsync(async (req, res, next) => {
  * stamps passwordChangedAt so all previously issued JWTs stop working.
  * Responds 200 with a fresh JWT.
  */
-export const resetPassword = catchAsync(async (req, res, next) => {
+export const resetPassword = catchAsync<
+  { token: string },
+  unknown,
+  ResetPasswordBody
+>(async (req, res, next) => {
   const pwError = validatePasswordPair(
     req.body.password,
     req.body.confirmPassword,
@@ -216,7 +249,7 @@ export const resetPassword = catchAsync(async (req, res, next) => {
   const updated = await prisma.user.update({
     where: { id: user.id },
     data: {
-      passwordHash: await hashPassword(req.body.password),
+      passwordHash: await hashPassword(req.body.password as string),
       passwordResetToken: null,
       passwordResetExpires: null,
       passwordChangedAt: new Date(),
@@ -232,9 +265,22 @@ export const resetPassword = catchAsync(async (req, res, next) => {
  * the new hash, stamps passwordChangedAt (invalidating other sessions), and
  * returns a fresh JWT for this session.
  */
-export const updatePassword = catchAsync(async (req, res, next) => {
-  const user = await prisma.user.findUnique({ where: { id: req.user.id } });
-  if (!(await correctPassword(req.body.currentPassword, user.passwordHash)))
+export const updatePassword = catchAsync<
+  Record<string, string>,
+  unknown,
+  UpdatePasswordBody
+>(async (req, res, next) => {
+  // req.user is set by `protect`, which runs before this handler.
+  const user = await prisma.user.findUnique({
+    where: { id: req.user!.id },
+  });
+  if (!user)
+    return next(
+      new AppError('The user belonging to this token no longer exists.', 401),
+    );
+  if (
+    !(await correctPassword(req.body.currentPassword ?? '', user.passwordHash))
+  )
     return next(new AppError('Your current password is wrong.', 401));
   const pwError = validatePasswordPair(
     req.body.password,
@@ -245,7 +291,7 @@ export const updatePassword = catchAsync(async (req, res, next) => {
   const updated = await prisma.user.update({
     where: { id: user.id },
     data: {
-      passwordHash: await hashPassword(req.body.password),
+      passwordHash: await hashPassword(req.body.password as string),
       passwordChangedAt: new Date(),
     },
     select: USER_PUBLIC_SELECT,

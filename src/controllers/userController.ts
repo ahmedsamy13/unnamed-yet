@@ -1,8 +1,14 @@
 import validator from 'validator';
+import type { Prisma } from '@prisma/client';
 import prisma from '../config/prisma.js';
 import catchAsync from '../utils/catchAsync.js';
 import AppError from '../utils/AppError.js';
 import { USER_PUBLIC_SELECT, hashPassword } from '../utils/authUtils.js';
+import type {
+  CreateUserBody,
+  UpdateMeBody,
+  UpdateUserBody,
+} from '../types/index.js';
 
 // --- Self-service ("me"): the logged-in user acting on their own account ---
 
@@ -11,9 +17,9 @@ import { USER_PUBLIC_SELECT, hashPassword } from '../utils/authUtils.js';
  * Returns the current user. `protect` already loaded it into req.user, so no
  * database query is needed here.
  */
-export const getMe = (req, res) => {
+export const getMe = catchAsync(async (req, res) => {
   res.status(200).json({ status: 'success', data: { user: req.user } });
-};
+});
 
 /**
  * updateMe — PATCH /users/updateMe
@@ -21,7 +27,11 @@ export const getMe = (req, res) => {
  * and role changes are admin-only — both are rejected here so a user cannot
  * escalate their own privileges.
  */
-export const updateMe = catchAsync(async (req, res, next) => {
+export const updateMe = catchAsync<
+  Record<string, string>,
+  unknown,
+  UpdateMeBody
+>(async (req, res, next) => {
   if (req.body.password || req.body.role)
     return next(
       new AppError(
@@ -29,14 +39,15 @@ export const updateMe = catchAsync(async (req, res, next) => {
         400,
       ),
     );
-  const data = {};
+  const data: Prisma.UserUpdateInput = {};
   if (req.body.name) data.name = req.body.name.trim();
   if (req.body.photo !== undefined) data.photo = req.body.photo;
   if (Object.keys(data).length === 0)
     return next(new AppError('Nothing to update', 400));
 
   const user = await prisma.user.update({
-    where: { id: req.user.id },
+    // req.user is set by `protect`, which runs before this handler.
+    where: { id: req.user!.id },
     data,
     select: USER_PUBLIC_SELECT,
   });
@@ -51,7 +62,7 @@ export const updateMe = catchAsync(async (req, res, next) => {
  */
 export const deleteMe = catchAsync(async (req, res) => {
   await prisma.user.update({
-    where: { id: req.user.id },
+    where: { id: req.user!.id },
     data: { active: false },
   });
   return res.status(204).json({ status: 'success', data: null });
@@ -75,7 +86,11 @@ export const getAllUsers = catchAsync(async (req, res) => {
  * Creates a user with an explicit role. This is the safe counterpart to public
  * signup: only an existing admin can reach it, so setting `role` here is fine.
  */
-export const createUser = catchAsync(async (req, res, next) => {
+export const createUser = catchAsync<
+  Record<string, string>,
+  unknown,
+  CreateUserBody
+>(async (req, res, next) => {
   const { name, email, password, role } = req.body;
   if (!name || !email || !password)
     return next(new AppError('Please provide name, email and password', 400));
@@ -100,7 +115,7 @@ export const createUser = catchAsync(async (req, res, next) => {
  * getUser — GET /users/:id  (admin)
  * Returns one user by id, or a 404 AppError if there is none.
  */
-export const getUser = catchAsync(async (req, res, next) => {
+export const getUser = catchAsync<{ id: string }>(async (req, res, next) => {
   const user = await prisma.user.findUnique({
     where: { id: req.params.id },
     select: USER_PUBLIC_SELECT,
@@ -114,24 +129,32 @@ export const getUser = catchAsync(async (req, res, next) => {
  * Updates name/email/role/photo. Password fields are stripped first —
  * passwords only ever change via resetPassword/updatePassword.
  */
-export const updateUser = catchAsync(async (req, res, next) => {
-  const { password, passwordHash, confirmPassword, ...data } = req.body; // eslint-disable-line no-unused-vars -- stripped on purpose
-  if (data.email) data.email = data.email.toLowerCase();
+export const updateUser = catchAsync<{ id: string }, unknown, UpdateUserBody>(
+  async (req, res, next) => {
+    // Stripped on purpose: passwords only change via resetPassword/updatePassword.
+    const {
+      password: _password,
+      passwordHash: _passwordHash,
+      confirmPassword: _confirmPassword,
+      ...data
+    } = req.body;
+    if (data.email) data.email = data.email.toLowerCase();
 
-  const user = await prisma.user.update({
-    where: { id: req.params.id },
-    data,
-    select: USER_PUBLIC_SELECT,
-  });
-  return res.status(200).json({ status: 'success', data: { user } });
-});
+    const user = await prisma.user.update({
+      where: { id: req.params.id },
+      data,
+      select: USER_PUBLIC_SELECT,
+    });
+    return res.status(200).json({ status: 'success', data: { user } });
+  },
+);
 
 /**
  * deleteUser — DELETE /users/:id  (admin)
  * Hard-deletes the row. (Prisma throws P2025 for a missing id, which
  * errorController turns into a 404.)
  */
-export const deleteUser = catchAsync(async (req, res) => {
+export const deleteUser = catchAsync<{ id: string }>(async (req, res) => {
   await prisma.user.delete({ where: { id: req.params.id } });
   return res.status(204).json({ status: 'success', data: null });
 });

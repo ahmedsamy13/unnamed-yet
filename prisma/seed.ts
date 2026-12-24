@@ -9,7 +9,7 @@ const prisma = new PrismaClient();
  * twice does not create duplicates or crash — safe for `npm run db:seed`.
  * Run after migrating:  npm run db:migrate && npm run db:seed
  */
-async function main() {
+async function main(): Promise<void> {
   // Change this password immediately if you seed a non-local database!
   const adminPassword = process.env.SEED_ADMIN_PASSWORD || 'Admin123!';
   await prisma.user.upsert({
@@ -30,7 +30,7 @@ async function main() {
 // Run main(), report-and-exit(1) on failure, and always close the DB pool —
 // always closing it so the process never hangs on an open Prisma connection.
 main()
-  .catch((err) => {
+  .catch((err: unknown) => {
     console.error(err);
     process.exit(1);
   })

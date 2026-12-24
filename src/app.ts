@@ -1,4 +1,5 @@
 import express from 'express';
+import type { Express } from 'express';
 import morgan from 'morgan';
 import { config } from './config/env.js';
 import AppError from './utils/AppError.js';
@@ -6,11 +7,11 @@ import errorController from './controllers/errorController.js';
 import userRouter from './routes/userRoutes.js';
 
 /**
- * app.js — builds the Express application WITHOUT listening on a port.
- * Keeping it separate from server.js lets tests import the app and drive it
- * over HTTP on a random port, and lets server.js own startup/shutdown.
+ * app.ts — builds the Express application WITHOUT listening on a port.
+ * Keeping it separate from server.ts lets tests import the app and drive it
+ * over HTTP on a random port, and lets server.ts own startup/shutdown.
  */
-const app = express();
+const app: Express = express();
 
 // HTTP request logger — development only (too noisy, and no info gain, in production)
 if (config.env === 'development') app.use(morgan('dev'));
@@ -25,7 +26,7 @@ app.use((req, res, next) => {
   next();
 });
 
-// Routes: everything user/auth lives under /api/v1/users (see routes/userRoutes.js)
+// Routes: everything user/auth lives under /api/v1/users (see routes/userRoutes.ts)
 app.use('/api/v1/users', userRouter);
 
 // Catch-all for unmatched URLs: turns "no such route" into a 404 AppError

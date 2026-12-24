@@ -1,27 +1,41 @@
 import assert from 'node:assert/strict';
 import http from 'node:http';
+import type { Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import test from 'node:test';
-import app from '../app.js';
+import app from '../src/app.js';
 
 // These tests intentionally avoid the database: routing 404, malformed JSON,
 // and request validation that runs before any DB call.
 
+/** Parsed JSON body shape the assertions below rely on. */
+interface TestBody {
+  status?: string;
+  message?: string;
+  [key: string]: unknown;
+}
+
+interface TestResponse {
+  status: number;
+  body: TestBody;
+}
+
 /**
  * request — tiny promisified HTTP client for talking to the test server.
  * Resolves with { status, body } where body is the parsed JSON response.
- *
- * @param {object} server  Listening http server (to read its ephemeral port).
- * @param {string} method  HTTP method, e.g. 'GET'.
- * @param {string} path    URL path, e.g. '/api/v1/users/login'.
- * @param {string} [body]  Raw request body (sent as-is, so tests can send broken JSON).
- * @returns {Promise<{status: number, body: object}>}
  */
-const request = (server, method, path, body) =>
-  new Promise((resolve, reject) => {
+const request = (
+  server: Server,
+  method: string,
+  path: string,
+  body?: string,
+): Promise<TestResponse> =>
+  new Promise<TestResponse>((resolve, reject) => {
+    const address = server.address() as AddressInfo;
     const req = http.request(
       {
         hostname: '127.0.0.1',
-        port: server.address().port,
+        port: address.port,
         method,
         path,
         headers: { 'Content-Type': 'application/json' },
@@ -30,21 +44,25 @@ const request = (server, method, path, body) =>
       (res) => {
         let data = '';
         res.setEncoding('utf8');
-        res.on('data', (chunk) => {
+        res.on('data', (chunk: string) => {
           data += chunk;
         });
         res.on('end', () => {
           try {
-            resolve({ status: res.statusCode, body: JSON.parse(data) });
+            resolve({
+              status: res.statusCode as number,
+              body: JSON.parse(data) as TestBody,
+            });
           } catch (err) {
-            reject(err);
+            reject(err instanceof Error ? err : new Error(String(err)));
           }
         });
       },
     );
     req.on('error', reject);
     req.setTimeout(5000, () => req.destroy(new Error('Request timed out')));
-    req.end(body);
+    if (body !== undefined) req.end(body);
+    else req.end();
   });
 
 /**
@@ -55,10 +73,10 @@ const request = (server, method, path, body) =>
 test('app basics (no DB required)', async (t) => {
   const previousEnv = process.env.NODE_ENV;
   process.env.NODE_ENV = 'production';
-  const server = app.listen(0, '127.0.0.1');
-  await new Promise((resolve, reject) => {
-    server.once('listening', resolve);
-    server.once('error', reject);
+  const server: Server = app.listen(0, '127.0.0.1');
+  await new Promise<void>((resolve, reject) => {
+    server.once('listening', () => resolve());
+    server.once('error', (err: Error) => reject(err));
   });
 
   try {
@@ -67,7 +85,7 @@ test('app basics (no DB required)', async (t) => {
       const res = await request(server, 'GET', '/api/v1/does-not-exist');
       assert.equal(res.status, 404);
       assert.equal(res.body.status, 'fail');
-      assert.match(res.body.message, /does-not-exist/);
+      assert.match(res.body.message as string, /does-not-exist/);
     });
 
     /** A body that is not valid JSON (non-breaking space) must yield the friendly 400. */
@@ -96,7 +114,7 @@ test('app basics (no DB required)', async (t) => {
           '{"name":"Bob","email":"bob@example.com"}',
         );
         assert.equal(res.status, 400);
-        assert.match(res.body.message, /name, email and password/);
+        assert.match(res.body.message as string, /name, email and password/);
       },
     );
 
@@ -109,7 +127,7 @@ test('app basics (no DB required)', async (t) => {
         '{"email":"bob@example.com"}',
       );
       assert.equal(res.status, 400);
-      assert.match(res.body.message, /email and password/);
+      assert.match(res.body.message as string, /email and password/);
     });
 
     /** The protect guard must reject requests that carry no Bearer token. */
@@ -120,11 +138,11 @@ test('app basics (no DB required)', async (t) => {
         '/api/v1/users/updatePassword',
       );
       assert.equal(res.status, 401);
-      assert.match(res.body.message, /not logged in/);
+      assert.match(res.body.message as string, /not logged in/);
     });
   } finally {
-    await new Promise((resolve) => {
-      server.close(resolve);
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve());
     });
     if (previousEnv === undefined) delete process.env.NODE_ENV;
     else process.env.NODE_ENV = previousEnv;

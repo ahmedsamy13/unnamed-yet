@@ -1,8 +1,20 @@
 {
   "root": true,
   "env": { "node": true, "es2022": true },
+  "parser": "@typescript-eslint/parser",
   "parserOptions": { "ecmaVersion": "latest", "sourceType": "module" },
-  "extends": ["airbnb-base", "plugin:node/recommended", "plugin:prettier/recommended"],
+  "plugins": ["@typescript-eslint"],
+  "settings": {
+    "import/resolver": {
+      "typescript": { "alwaysTryTypes": true }
+    }
+  },
+  "extends": [
+    "airbnb-base",
+    "plugin:@typescript-eslint/recommended",
+    "plugin:node/recommended",
+    "plugin:prettier/recommended"
+  ],
   "rules": {
     "spaced-comment": "off",
     "no-console": "warn",
@@ -10,15 +22,24 @@
     "func-names": "off",
     "object-shorthand": "off",
     "no-process-exit": "off",
-    "no-param-reassign": ["error", { "props": true, "ignorePropertyModificationsFor": ["req", "res"] }],
+    "no-param-reassign": [
+      "error",
+      { "props": true, "ignorePropertyModificationsFor": ["req", "res"] }
+    ],
     "no-underscore-dangle": "off",
     "class-methods-use-this": "off",
     "prefer-destructuring": ["error", { "object": true, "array": false }],
-    "no-unused-vars": ["error", { "argsIgnorePattern": "req|res|next|val" }],
+    "no-unused-vars": "off",
+    "@typescript-eslint/no-unused-vars": [
+      "error",
+      { "argsIgnorePattern": "^_|req|res|next|val", "varsIgnorePattern": "^_" }
+    ],
     "import/no-dynamic-require": "off",
-    "import/extensions": ["error", "always", { "js": "always" }],
+    "import/extensions": ["error", "always", { "js": "always", "ts": "never" }],
+    "import/no-unresolved": ["error", { "ignore": ["\\.js$"] }],
+    "node/no-missing-import": "off",
     "global-require": "off",
     "node/no-unsupported-features/es-syntax": "off"
   },
-  "ignorePatterns": ["node_modules/", "prisma/migrations/"]
+  "ignorePatterns": ["node_modules/", "prisma/migrations/", "dist/"]
 }

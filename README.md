@@ -1,4 +1,4 @@
-# Express + Prisma + PostgreSQL — Auth Template
+# Express + Prisma + PostgreSQL — Auth Template (TypeScript)
 
 A minimal, reusable **authentication/authorization-only** template, based on the
 Natours project (`D:\backend express\natours`) with **MongoDB/Mongoose replaced
@@ -12,7 +12,7 @@ Prerequisites: Node >=18, npm, and a PostgreSQL database (a local install or
 a hosted one such as Neon/Supabase — this template does not include Docker).
 
 ```powershell
-cd "D:\backend projects\express-prisma-template"
+cd "D:\backend projects\unnamed"
 # create .env manually with the variables from "Environment variables" below,
 # then set a real JWT_SECRET (see below)
 npm install                          # also runs `prisma generate` (postinstall)
@@ -33,23 +33,27 @@ node --input-type=module -e "import crypto from 'node:crypto'; console.log(crypt
 2. `npm install`, then create `.env` manually (see "Environment variables").
 3. Add your models to `prisma/schema.prisma` (keep the patterns:
    `@id @default(cuid())`, `@unique`, timestamps, `@@map("table_name")`).
-4. `npm run db:migrate -- --name init`, then adapt `prisma/seed.js`.
-5. Add controllers/routes per model and mount them in `app.js`.
+4. `npm run db:migrate -- --name init`, then adapt `prisma/seed.ts`.
+5. Add controllers/routes per model and mount them in `src/app.ts`.
    Protect them with `authController.protect` / `authController.restrictTo(...)`.
 
 ## Structure
 
 ```
-app.js                  Express setup (morgan in dev, JSON, routes, 404 + error handler)
-server.js               Env validation, DB connect, listen, shutdown on errors
-config/env.js           Loads .env; validateEnv() fails fast on missing DATABASE_URL/JWT_SECRET
-config/prisma.js        Singleton PrismaClient
+src/app.ts              Express setup (morgan in dev, JSON, routes, 404 + error handler)
+src/server.ts           Env validation, DB connect, listen, shutdown on errors
+src/config/env.ts       Loads .env; validateEnv() fails fast on missing DATABASE_URL/JWT_SECRET
+src/config/prisma.ts    Singleton PrismaClient
 prisma/schema.prisma    User model only (+ Role enum)
-prisma/seed.js          Seeds one admin user (idempotent)
-controllers/            authController, userController, errorController
-routes/                 userRoutes
-utils/                  AppError, catchAsync, authUtils (token/hashing/reset-token helpers), email
-tests/                  node:test — DB-free HTTP tests
+prisma/seed.ts          Seeds one admin user (idempotent)
+src/controllers/        authController, userController, errorController
+src/routes/             userRoutes
+src/utils/              AppError, catchAsync, authUtils (token/hashing/reset-token helpers), email
+tests/app.test.ts       node:test — DB-free HTTP tests (run via tsx)
+src/types/index.ts      Shared types (PublicUser, request DTOs, Express augmentation)
+dist/                   Compiled output of `npm run build` (gitignored)
+tsconfig.json           TypeScript build config (strict, NodeNext ESM)
+tsconfig.test.json      Typecheck config incl. tests/ + prisma/seed.ts
 .env                    Local secrets only (create manually, gitignored — never commit)
 ```
 
@@ -86,7 +90,7 @@ Errors are always `{ status: 'fail'|'error', message }` (dev also adds `stack`).
 
 | Natours (Mongoose) | This template (Prisma) |
 |---|---|
-| `models/userModel.js` schema + pre-save bcrypt hook + instance methods | `prisma/schema.prisma` + hashing/helpers in `utils/authUtils.js` (only `passwordHash` is stored) |
+| `models/userModel.js` schema + pre-save bcrypt hook + instance methods | `prisma/schema.prisma` + hashing/helpers in `src/utils/authUtils.ts` (only `passwordHash` is stored) |
 | ObjectIds | String `cuid()` ids |
 | `User.create/findOne/findById` | `prisma.user.create/findUnique/findMany/update/delete` |
 | CastError / code 11000 / ValidationError handling | Prisma `P2002` (unique) / `P2025` (not found) / validation error mapping in `errorController` |
@@ -142,14 +146,14 @@ code, and the schema/migration come before controllers.
     login as the seeded admin → `GET /api/v1/users`.
 11. **Production:** real secrets + `NODE_ENV=production`, run
     `npm run db:deploy` (never `db:migrate`/`db:push` on production), then
-    `npm run start:prod`. There is no build step.
+    `npm run start:prod` (the `prestart`/`prestart:prod` hooks run `npm run build` first: `tsc` compiles `src/` to `dist/`).
 
 ### B. Before adding any new feature
 
 1. **Write the contract first:** endpoints (method + path), who may call them
    (public / Bearer / which roles), request body, expected responses/errors.
 2. **Env vars first** (only if the feature needs any): add the variable to
-   `config/env.js` (`config` object, plus `validateEnv()` if required) →
+   `src/config/env.ts` (`config` object, plus `validateEnv()` if required) →
    add the real value to `.env` → document it in the env table above.
    New features should not read `process.env` directly elsewhere.
 3. **Database model second** (only if the feature needs new data):
@@ -158,20 +162,20 @@ code, and the schema/migration come before controllers.
    `@unique`, `@relation(...)`, `@@map("table_name")`, indexes on filtered
    columns) → `npm run db:format` → `npm run db:validate` →
    `npm run db:migrate -- --name <feature_name>` →
-   update `prisma/seed.js` only if seed data is needed (idempotent upserts).
+   update `prisma/seed.ts` only if seed data is needed (idempotent upserts).
    Never hand-edit an applied migration; never `db:push`/`db:reset` a
    database with real data.
 4. **Dependencies third** (only if needed): `npm install <pkg>`, imported as ESM.
 5. **Controller fourth:** new file in `controllers/`, house style:
    wrap handlers in `catchAsync`, use `AppError` for expected errors, use the
-   singleton `prisma` from `config/prisma.js`, validate all input *before* DB
+   singleton `prisma` from `src/config/prisma.ts`, validate all input *before* DB
    calls, never trust role/ownership fields from the request body, strip
    secrets (hashes/tokens) from responses via `select`. Prisma errors
    `P2002/P2025/P2003` are already mapped in `errorController` — reuse them.
 6. **Routes fifth:** new file in `routes/` (or extend an existing router):
    literal paths (`/me`) **before** `/:id`; guards in order public →
    `protect` → `restrictTo(...)` → ownership check in the handler; mount new
-   top-level routers in `app.js` under `/api/v1/...`, keeping the 404
+   top-level routers in `src/app.ts` under `/api/v1/...`, keeping the 404
    catch-all and `errorController` registered **last**.
 7. **Tests sixth:** extend `tests/` in the existing `node:test` style.
    The current suite is deliberately DB-free; DB-backed tests need a separate
@@ -218,7 +222,7 @@ reopen PowerShell, then run the two checks again.
 **A3. Get the project and enter it**
 
 ```powershell
-git clone https://github.com/ahmedsamy13/will-change-later.git my-new-project
+git clone https://github.com/ahmedsamy13/unnamed-yet.git my-new-project
 cd my-new-project
 Remove-Item -Recurse -Force node_modules -ErrorAction SilentlyContinue
 ```
@@ -305,7 +309,7 @@ npm run lint
 npm test
 ```
 
-Expected: lint `0 errors` (console warnings in `server.js`/`seed.js` are
+Expected: lint `0 errors` (console warnings in `src/server.ts`/`prisma/seed.ts` are
 OK); tests show `# pass 6, # fail 0`.
 
 **A10. Start the server**
@@ -352,7 +356,7 @@ Invoke-RestMethod -Uri "http://localhost:3000/api/v1/users" -Headers @{ Authoriz
 
 Stop dev with `Ctrl+C` in the server terminal. For production later: set
 `NODE_ENV=production` and real secrets in `.env`, run
-`npm run db:deploy`, then `npm run start:prod`. There is no build step.
+`npm run db:deploy`, then `npm run start:prod` (the `prestart`/`prestart:prod` hooks run `npm run build` first: `tsc` compiles `src/` to `dist/`).
 
 *Common failures:* `Missing/invalid environment variables` → `.env` missing
 or `JWT_SECRET` too short (A5) · `Authentication failed` / `P1001` →
@@ -370,7 +374,7 @@ implements exactly that table, nothing more.
 
 **B2. Env vars (only if needed).** Example: a `MAX_POSTS_PER_USER` limit →
 add `maxPostsPerUser: Number(process.env.MAX_POSTS_PER_USER) || 100` to the
-`config` object in `config/env.js`, add it to `validateEnv()` only if it is
+`config` object in `src/config/env.ts`, add it to `validateEnv()` only if it is
 *required*, put a real value in `.env`, and add a row to the env table above.
 
 **B3. Schema.** Append to `prisma/schema.prisma` (and add `posts Post[]`
@@ -400,9 +404,9 @@ npm run db:migrate -- --name add_posts
 ```
 
 Expected: new migration folder `add_posts`, `posts` table created.
-Update `prisma/seed.js` with an upsert only if you need sample posts.
+Update `prisma/seed.ts` with an upsert only if you need sample posts.
 
-**B4. Controller.** Create `controllers/postController.js`:
+**B4. Controller.** Create `src/controllers/postController.ts`:
 
 ```js
 import prisma from '../config/prisma.js';
@@ -437,7 +441,7 @@ export const getPost = catchAsync(async (req, res, next) => {
 });
 ```
 
-**B5. Routes.** Create `routes/postRoutes.js` — note `/` literal routes
+**B5. Routes.** Create `src/routes/postRoutes.ts` — note `/` literal routes
 before `/:id`, and `protect` only on the write route:
 
 ```js
@@ -457,14 +461,14 @@ router.route('/:id').get(postController.getPost);
 export default router;
 ```
 
-Then mount it in `app.js` *before* the 404 catch-all (add the import at the
+Then mount it in `src/app.ts` *before* the 404 catch-all (add the import at the
 top, and this line next to the users mount):
 
 ```js
 app.use('/api/v1/posts', postRouter);
 ```
 
-**B6. Test.** Add to `tests/app.test.js` a DB-free case in the existing style:
+**B6. Test.** Add to `tests/app.test.ts` a DB-free case in the existing style:
 `POST /api/v1/posts` with no token must return 401. (Cases that need real
 rows need a separate test database — don't point tests at your dev DB.)
 
@@ -519,7 +523,7 @@ the owner is always taken from the JWT (`req.user.id`), never from the body;
 only the owner (or an admin) may edit/delete.
 
 **Step 2 — Env vars.** This feature needs none. If yours does, add it to
-`config/env.js` + `.env` + the env table first (see B2), before any code.
+`src/config/env.ts` + `.env` + the env table first (see B2), before any code.
 
 **Step 3 — Schema (`prisma/schema.prisma`).** Add `products Product[]`
 inside `model User`, then append:
@@ -566,9 +570,9 @@ Never hand-edit an already-applied `migration.sql`; fix mistakes with a
 without writing any migration history.
 
 **Step 5 — Optional seed.** If you want sample products, add an idempotent
-upsert-by-slug block to `prisma/seed.js` and run `npm run db:seed`.
+upsert-by-slug block to `prisma/seed.ts` and run `npm run db:seed`.
 
-**Step 6 — Controller.** Create `controllers/productController.js`:
+**Step 6 — Controller.** Create `src/controllers/productController.ts`:
 
 ```js
 import slugify from 'slugify';
@@ -639,7 +643,7 @@ export const deleteProduct = catchAsync(async (req, res, next) => {
 });
 ```
 
-**Step 7 — Routes.** Create `routes/productRoutes.js` (literal `/` before
+**Step 7 — Routes.** Create `src/routes/productRoutes.ts` (literal `/` before
 `/:id`; `protect` before every write):
 
 ```js
@@ -663,7 +667,7 @@ router
 export default router;
 ```
 
-Mount it in `app.js` next to the users mount, **before** the 404 catch-all:
+Mount it in `src/app.ts` next to the users mount, **before** the 404 catch-all:
 
 ```js
 import productRouter from './routes/productRoutes.js';
@@ -671,7 +675,7 @@ import productRouter from './routes/productRoutes.js';
 app.use('/api/v1/products', productRouter); // alongside app.use('/api/v1/users', ...)
 ```
 
-**Step 8 — Test.** Add a DB-free case to `tests/app.test.js` (same style as
+**Step 8 — Test.** Add a DB-free case to `tests/app.test.ts` (same style as
 the existing ones): `POST /api/v1/products` with no token → 401. It runs
 before any DB call, so it needs no database.
 
@@ -722,14 +726,14 @@ migration that reverses it.
 
 ## Scripts
 
-`npm run dev|start|start:prod` · `npm test` · `npm run lint|lint:fix|format`
+`npm run dev` (tsx watch, no build) · `npm run build|typecheck` · `npm run start|start:prod` (builds, then `node dist/server.js`) · `npm test` (tsx + node:test) · `npm run lint|lint:fix|format`
 `npm run db:migrate|db:push|db:seed|db:studio|db:reset|db:validate|db:format`
 
 ## Notes
 
 - **Prisma is pinned to 6.x**: Prisma 7 moved `url` out of the schema and
   requires a driver adapter; 6.x keeps `env("DATABASE_URL")`.
-- **ES Modules (`import`/`export`, `"type": "module"`)** — the modern Node standard. The original Natours project used CommonJS (`require`/`module.exports`); new projects should use ESM. Relative imports therefore include the `.js` extension, which Node's ESM loader requires.
+- **ES Modules (`import`/`export`, `"type": "module"`)** — the modern Node standard. The original Natours project used CommonJS (`require`/`module.exports`); new projects should use ESM. Relative imports therefore include the `.js` extension, which Node's ESM loader requires. **TypeScript (strict, `NodeNext`):** sources live in `src/*.ts` but imports still spell the *emitted* `.js` path (e.g. `../config/prisma.js`) — `tsc`, `tsx`, and Node all resolve that convention; do not rewrite them to `.ts`.
 - PostgreSQL is provisioned by you (local install or hosted provider); this template includes no Docker setup.
 
 > Security: never reuse secrets from another project. The original Natours
